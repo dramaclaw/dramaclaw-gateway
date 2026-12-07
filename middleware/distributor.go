@@ -177,6 +177,9 @@ func channelSupportsRequestPath(channel *model.Channel, requestPath string, requ
 	if channel == nil {
 		return false
 	}
+	if requestPath == "/v1/audio/tasks" {
+		return channel.Type == constant.ChannelTypeDoubaoAudio
+	}
 	if channel.Type != constant.ChannelTypeAdvancedCustom {
 		return true
 	}
@@ -377,7 +380,7 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 			}
 		}
 	}
-	if strings.HasPrefix(c.Request.URL.Path, "/v1/audio") {
+	if c.Request.URL.Path != "/v1/audio/tasks" && strings.HasPrefix(c.Request.URL.Path, "/v1/audio") {
 		relayMode := relayconstant.RelayModeAudioSpeech
 		if strings.HasPrefix(c.Request.URL.Path, "/v1/audio/speech") {
 

@@ -108,10 +108,17 @@ func getChannelQuery(group string, model string, retry int) (*gorm.DB, error) {
 func GetChannel(group string, model string, retry int, requestPath string) (*Channel, error) {
 	var abilities []Ability
 
-	var err error = nil
-	channelQuery, err := getChannelQuery(group, model, retry)
-	if err != nil {
-		return nil, err
+	var channelQuery *gorm.DB
+	var err error
+	if requestPath == "/v1/audio/tasks" {
+		eligible := DB.Model(&Channel{}).Select("id").Where("type = ? AND status = ?", constant.ChannelTypeDoubaoAudio, common.ChannelStatusEnabled)
+		eligibleAbilities := DB.Model(&Ability{}).Where(commonGroupCol+" = ? AND model = ? AND enabled = ? AND channel_id IN (?)", group, model, true, eligible)
+		channelQuery = eligibleAbilities.Session(&gorm.Session{}).Where("priority = (?)", eligibleAbilities.Session(&gorm.Session{}).Select("MAX(priority)"))
+	} else {
+		channelQuery, err = getChannelQuery(group, model, retry)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) || common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
 		err = channelQuery.Order("weight DESC").Find(&abilities).Error
