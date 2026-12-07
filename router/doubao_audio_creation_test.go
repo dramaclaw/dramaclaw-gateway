@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -45,6 +47,16 @@ func TestDoubaoAudioSeed15Lifecycle(t *testing.T) {
 		data, err := io.ReadAll(r.Body)
 		assert.NoError(t, err)
 		assert.Equal(t, constant.SeedAudio15Model, gjson.GetBytes(data, "model").String())
+		switch gjson.GetBytes(data, "content.0.text").String() {
+		case "disconnect":
+			panic(http.ErrAbortHandler) // The provider read the request but the gateway gets no response.
+		case "timeout":
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		case "incomplete-receipt":
+			io.WriteString(w, `{"content":{`)
+			return
+		}
 		if gjson.GetBytes(data, "content.0.text").String() == "reject" {
 			w.WriteHeader(http.StatusBadRequest)
 			io.WriteString(w, `{"error":{"code":"InvalidParameter","message":"bad reference https://cdn.example/private?secret=value"}}`)
@@ -141,6 +153,7 @@ func TestDoubaoAudioSeed15Lifecycle(t *testing.T) {
 		return gjson.Get(out, "status").String() == "succeeded"
 	}, 4*time.Second, 20*time.Millisecond)
 	require.JSONEq(t, `[{"type":"audio","url":"https://cdn.example/audio","format":"wav"},{"type":"video","url":"https://cdn.example/output","format":"mov"},{"type":"subtitle","url":"https://cdn.example/sub","format":"srt"}]`, gjson.Get(out, "results").Raw)
+	controller.DrainAudioTasks(context.Background())
 	require.EqualValues(t, 1, calls.Load())
 	var balance int
 	require.NoError(t, model.DB.Model(&user).Select("quota").Scan(&balance).Error)
@@ -188,6 +201,7 @@ func TestDoubaoAudioSeed15Lifecycle(t *testing.T) {
 			if tc.name == "dubbing" {
 				require.Equal(t, 409, req("POST", endpoint, strings.Replace(dub, `"fr"`, `"de"`, 1), "ceaudioone", tc.name).Code)
 			}
+			controller.DrainAudioTasks(context.Background())
 			var remaining int
 			require.NoError(t, model.DB.Model(&user).Select("quota").Scan(&remaining).Error)
 			require.Equal(t, balance-tc.charge, remaining)
@@ -203,4 +217,65 @@ func TestDoubaoAudioSeed15Lifecycle(t *testing.T) {
 		require.EqualValues(t, 1, speechCalls.Load())
 	})
 	require.EqualValues(t, 4, calls.Load())
+	require.NoError(t, model.DB.Model(&user).Select("quota").Scan(&balance).Error)
+	for _, outcome := range []string{"disconnect", "timeout", "incomplete-receipt"} {
+		t.Run(outcome, func(t *testing.T) {
+			input := strings.Replace(body, "说你好", outcome, 1)
+			callsBefore := calls.Load()
+			res := req("POST", endpoint, input, "ceaudioone", outcome)
+			require.Equal(t, 200, res.Code)
+			controller.DrainAudioTasks(context.Background())
+			id := gjson.Get(res.Body.String(), "id").String()
+			result := req("GET", endpoint+"/"+id, "", "ceaudioone")
+			require.Equal(t, 503, result.Code)
+			require.Equal(t, "submission_unknown", gjson.Get(result.Body.String(), "error.code").String())
+			res = req("POST", endpoint, input, "ceaudioone", outcome)
+			require.Equal(t, id, gjson.Get(res.Body.String(), "id").String())
+			service.RunTaskPollingOnce(context.Background(), nil)
+			var job model.AudioCreation
+			require.NoError(t, model.DB.First(&job, "id = ?", id).Error)
+			require.Equal(t, "manual_review", job.BillingStatus)
+			require.NotEmpty(t, job.Failure)
+			require.Equal(t, 360000, job.ReservedQuota)
+			balance -= job.ReservedQuota
+			var current int
+			require.NoError(t, model.DB.Model(&user).Select("quota").Scan(&current).Error)
+			require.Equal(t, balance, current)
+			require.Equal(t, callsBefore+1, calls.Load())
+		})
+	}
+	t.Run("delivered while collection is pending", func(t *testing.T) {
+		// Reserve 100 units and charge 500 on receipt. A limited token prevents collection.
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{"billing_setting.billing_expr": `{"seed-audio-1.5":"param(\"duration_ms\") == 360000 ? 100 : 500"}`}))
+		require.NoError(t, model.DB.Model(&model.Token{}).Where("key = ?", "ceaudioone").
+			Updates(map[string]any{"unlimited_quota": false, "remain_quota": 101}).Error)
+		callsBefore := calls.Load()
+		res := req("POST", endpoint, body, "ceaudioone", "settlement-retry")
+		require.Equal(t, 200, res.Code, res.Body.String())
+		controller.DrainAudioTasks(context.Background())
+		id := gjson.Get(res.Body.String(), "id").String()
+		result := req("GET", endpoint+"/"+id, "", "ceaudioone")
+		require.Equal(t, "succeeded", gjson.Get(result.Body.String(), "status").String(), result.Body.String())
+		require.NotEmpty(t, gjson.Get(result.Body.String(), "results.0.url").String())
+		var job model.AudioCreation
+		require.NoError(t, model.DB.First(&job, "id = ?", id).Error)
+		require.Equal(t, "pending", job.BillingStatus)
+		require.Equal(t, 100, job.ReservedQuota)
+		require.Equal(t, 500, job.ActualQuota)
+		var current int
+		require.NoError(t, model.DB.Model(&user).Select("quota").Scan(&current).Error)
+		require.Equal(t, balance-100, current) // The failed token debit also rolled back the wallet debit.
+		require.NoError(t, model.DB.Model(&model.Token{}).Where("key = ?", "ceaudioone").Update("remain_quota", 800).Error)
+		require.NoError(t, model.DB.Model(&job).Update("billing_retry_at", 0).Error)
+		service.RunTaskPollingOnce(context.Background(), nil)
+		service.RunTaskPollingOnce(context.Background(), nil)
+		require.NoError(t, model.DB.First(&job, "id = ?", job.ID).Error)
+		require.Equal(t, "settled", job.BillingStatus)
+		require.Equal(t, 500, job.ActualQuota)
+		require.NoError(t, model.DB.Model(&user).Select("quota").Scan(&current).Error)
+		require.Equal(t, balance-500, current)
+		require.NoError(t, model.DB.Model(&model.Token{}).Where("key = ?", "ceaudioone").Select("remain_quota").Scan(&current).Error)
+		require.Equal(t, 400, current)
+		require.Equal(t, callsBefore+1, calls.Load())
+	})
 }

@@ -18,7 +18,6 @@ import (
 	ark "github.com/QuantumNous/new-api/relay/channel/doubao_audio"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
-	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/bytedance/gopkg/util/gopool"
@@ -159,11 +158,21 @@ func CreateAudioTask(c *gin.Context) {
 	}
 	if !price.FreeModel {
 		info.ForcePreConsume = true
+		info.DurablePreConsume = true
 		if e := service.PreConsumeBilling(c, price.QuotaToPreConsume, info); e != nil {
 			failAudioCreation(&task, "queued", "audio task reservation failed")
 			audioTaskError(c, e.StatusCode, e.Error())
 			return
 		}
+	}
+	task.ReservedQuota, task.SubscriptionID = info.FinalPreConsumedQuota, info.SubscriptionId
+	task.BillingStatus = "reserved"
+	if err := task.Transition("queued", "running", "", ""); err != nil {
+		if info.Billing != nil {
+			info.Billing.Refund(c)
+		}
+		audioTaskError(c, http.StatusServiceUnavailable, "unable to start audio task")
+		return
 	}
 	worker := c.Copy()
 	worker.Request = c.Request.Clone(context.WithoutCancel(c.Request.Context()))
@@ -175,28 +184,35 @@ func CreateAudioTask(c *gin.Context) {
 		ctx, cancel := context.WithTimeout(worker.Request.Context(), arkAudioTimeout)
 		defer cancel()
 		worker.Request = worker.Request.WithContext(ctx)
-		if err := task.Transition("queued", "running", "", ""); err != nil {
-			if info.Billing != nil {
-				info.Billing.Refund(worker)
-			}
-			common.SysError("unable to start audio task " + task.ID)
-			return
-		}
 		results, ms, err := r.Generate(ctx, info, payload)
 		if err != nil {
-			if info.Billing != nil {
-				info.Billing.Refund(worker)
+			status := "failed"
+			task.BillingStatus = "pending"
+			if errors.Is(err, ark.ErrSeed15OutcomeUnknown) {
+				status, task.BillingStatus = "unknown", "manual_review"
 			}
-			failAudioCreation(&task, "running", err.Error())
-			return
+			if saveErr := task.Transition("running", status, "", err.Error()); saveErr != nil {
+				common.SysError("persist audio task " + task.ID + ": " + saveErr.Error())
+				return
+			}
+			if status == "unknown" {
+				return
+			}
+		} else {
+			info.BillingRequestInput = audioDurationInput(r.Operation, ms)
+			if err := service.PriceArkAudioReceipt(worker, info, &task, ms); err != nil {
+				common.SysError("prepare audio receipt " + task.ID + ": " + err.Error())
+				return
+			}
+			b, _ := common.Marshal(results)
+			task.BillingStatus = "pending"
+			if err := task.Transition("running", "succeeded", string(b), ""); err != nil {
+				common.SysError("unable to persist audio result for " + task.ID)
+				return
+			}
 		}
-		// Legacy audio pricing counts started seconds. Duration expressions receive the original milliseconds.
-		seconds := (ms + 999) / 1000
-		info.BillingRequestInput = audioDurationInput(r.Operation, ms)
-		service.PostAudioConsumeQuota(worker, info, &dto.Usage{CompletionTokens: seconds, TotalTokens: seconds, CompletionTokenDetails: dto.OutputTokenDetails{AudioTokens: seconds}}, r.Operation)
-		b, _ := common.Marshal(results)
-		if err := task.Transition("running", "succeeded", string(b), ""); err != nil {
-			common.SysError("unable to persist audio result for " + task.ID)
+		if err := model.SettleAudioCreation(task.ID); err != nil {
+			common.SysError("pending audio settlement " + task.ID + ": " + err.Error())
 		}
 	})
 	c.JSON(200, gin.H{"id": task.ID, "status": "queued"})
@@ -222,6 +238,10 @@ func GetAudioTask(c *gin.Context) {
 }
 
 func writeAudioCreation(c *gin.Context, t *model.AudioCreation) {
+	if t.Status == "unknown" {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"id": t.ID, "error": gin.H{"code": "submission_unknown", "message": "audio task requires reconciliation"}})
+		return
+	}
 	out := gin.H{"id": t.ID, "status": t.Status}
 	if (t.Status == "queued" || t.Status == "running") && time.Since(t.CreatedAt) > 2*arkAudioTimeout {
 		out["status"] = "expired"

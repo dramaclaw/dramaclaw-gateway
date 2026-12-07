@@ -17,6 +17,9 @@ import (
 	"github.com/QuantumNous/new-api/service"
 )
 
+// ErrSeed15OutcomeUnknown means Ark may have processed and billed the request.
+var ErrSeed15OutcomeUnknown = errors.New("Ark audio outcome unknown")
+
 const seed15Path = "/api/v3/contents/generations"
 
 type Reference struct {
@@ -149,7 +152,7 @@ func (r Seed15Request) Generate(ctx context.Context, info *relaycommon.RelayInfo
 	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := transport.Do(req)
 	if err != nil {
-		return nil, 0, errors.New("Ark audio request could not be completed")
+		return nil, 0, fmt.Errorf("%w: request could not be completed", ErrSeed15OutcomeUnknown)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -160,12 +163,22 @@ func (r Seed15Request) Generate(ctx context.Context, info *relaycommon.RelayInfo
 		}
 		_ = common.DecodeJson(io.LimitReader(resp.Body, 1<<16), &failure)
 		// Only expose provider codes, not messages that may echo signed reference URLs.
+		message := fmt.Sprintf("Ark audio HTTP %d", resp.StatusCode)
 		if len(failure.Error.Code) > 0 && len(failure.Error.Code) <= 100 && strings.Trim(failure.Error.Code, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == "" {
-			return nil, 0, fmt.Errorf("Ark audio HTTP %d (%s)", resp.StatusCode, failure.Error.Code)
+			message += " (" + failure.Error.Code + ")"
 		}
-		return nil, 0, fmt.Errorf("Ark audio HTTP %d", resp.StatusCode)
+		switch resp.StatusCode {
+		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusTooManyRequests:
+			return nil, 0, errors.New(message)
+		default:
+			return nil, 0, fmt.Errorf("%w: %s", ErrSeed15OutcomeUnknown, message)
+		}
 	}
-	return r.decodeResult(resp.Body)
+	artifacts, ms, err := r.decodeResult(resp.Body)
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: %v", ErrSeed15OutcomeUnknown, err)
+	}
+	return artifacts, ms, nil
 }
 
 func (r Seed15Request) decodeResult(body io.Reader) ([]Artifact, int, error) {
