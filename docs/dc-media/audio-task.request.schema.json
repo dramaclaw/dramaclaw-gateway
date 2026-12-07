@@ -15,7 +15,7 @@
         "type": "object", "additionalProperties": false, "required": ["type", "url"],
         "properties": {
           "type": {"enum": ["audio", "video", "image"]},
-          "url": {"type": "string", "format": "uri", "pattern": "^https://"}
+          "url": {"type": "string", "format": "uri", "pattern": "^https://(?:\\[[^\\s/?#@\\[\\]]+\\]|[^\\s/?#:@\\[\\]]+)(?::[0-9]+)?(?:[/?#]|$)"}
         }
       }
     }

@@ -30,3 +30,17 @@ audio, video, image = (
 ])
 def test_audio_extension(fields, valid):
     assert validator.is_valid({"model": "seed-audio-1.5", **fields}) is valid
+
+
+@pytest.mark.parametrize(("url", "valid"), [
+    ("https://", False),
+    ("https:///voice.wav", False),
+    ("https://:443/voice.wav", False),
+    ("https://?signature=value", False),
+    ("https://media.example:8443/voice.wav?expires=123&signature=a%2Fb", True),
+    ("https://[2606:4700::1111]/voice.wav", True),
+])
+def test_reference_url_host(url, valid):
+    request = {"model": "seed-audio-1.5", "operation": "generation", "input": "Hello",
+               "references": [{"type": "audio", "url": url}]}
+    assert validator.is_valid(request) is valid
