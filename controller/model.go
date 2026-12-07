@@ -91,6 +91,7 @@ func init() {
 	}
 	openAIModelsMap = make(map[string]dto.OpenAIModels)
 	for _, aiModel := range openAIModels {
+		setAudioCapabilities(&aiModel)
 		openAIModelsMap[aiModel.Id] = aiModel
 	}
 	channelId2Models = make(map[int][]string)
@@ -167,7 +168,19 @@ func buildOpenAIModel(modelName string, ownerByModel map[string]string) dto.Open
 		oaiModel.OwnedBy = owner
 	}
 	oaiModel.SupportedEndpointTypes = model.GetModelSupportEndpointTypes(modelName)
+	setAudioCapabilities(&oaiModel)
 	return oaiModel
+}
+
+func setAudioCapabilities(m *dto.OpenAIModels) {
+	if constant.IsSeedAudio15Model(m.Id) && m.OwnedBy == "doubao_audio" {
+		m.Request = &dto.ModelRequestEndpoint{Endpoint: "audio/tasks"}
+		m.AudioTaskOperations = []string{"generation", "video", "dubbing", "separation"}
+		m.SupportedEndpointTypes = []constant.EndpointType{constant.EndpointTypeAudioTasks}
+	} else {
+		m.Request = nil
+		m.AudioTaskOperations = nil
+	}
 }
 
 type modelListGroups struct {

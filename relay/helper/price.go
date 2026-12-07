@@ -282,11 +282,18 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, promptT
 		return hosttypes.PriceData{}, err
 	}
 
-	rawCost, trace, err := billingexpr.RunExprWithRequest(exprStr, billingexpr.TokenParams{
+	estimated := billingexpr.TokenParams{
 		P:   float64(promptTokens),
 		C:   float64(estimatedCompletionTokens),
 		Len: float64(promptTokens),
-	}, requestInput)
+	}
+	if c != nil && c.Request != nil && c.Request.URL != nil && c.Request.URL.Path == "/v1/audio/tasks" {
+		estimated.AO = float64(estimatedCompletionTokens)
+		if billingexpr.UsedVars(exprStr)["ao"] {
+			estimated.C = 0
+		}
+	}
+	rawCost, trace, err := billingexpr.RunExprWithRequest(exprStr, estimated, requestInput)
 	if err != nil {
 		return hosttypes.PriceData{}, fmt.Errorf("model %s tiered expr run failed: %w", info.OriginModelName, err)
 	}
