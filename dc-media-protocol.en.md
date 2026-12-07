@@ -87,6 +87,7 @@ references. References use the top-level `image` array. Provider fields such as
 |---|---|
 | `POST /audio/speech` | Speech synthesis, reference speech, or music generation |
 | `POST /audio/voice-designs` | Create a reusable voice from a natural-language description |
+| `POST /audio/tasks`, `GET /audio/tasks/{id}` | Optional asynchronous audio operations (§10.5) |
 
 The speech endpoint reuses the OpenAI Speech request shape and places explicit
 DC-Media extensions in `metadata`. Voice design returns a JSON resource and
@@ -607,6 +608,33 @@ This extension does not change the text-based Voice Design endpoint or its tempo
 - Speech Profile adds optional boolean `stream`. Supported models return raw audio chunks for `stream=true`, not SSE or JSON; `response_format` still selects the encoding. Do not append JSON errors or automatically switch channels after audio begins. Clients must handle interrupted streams.
 - Voice concurrency is a gateway capability. The initial RelayClaw implementation serializes use of each voice and returns 409 on conflict. Successful persistent-voice synthesis does not consume or delete the voice.
 - Creation and synthesis are billed separately. Ambiguous results retain reconciliation state and reservations rather than automatically repeating charges or refunding. Source-recording retention and voice-resource retention are separate concerns.
+
+### 10.5 Asynchronous audio creation (optional extension)
+
+[Submission JSON Schema](./docs/dc-media/audio-task.request.schema.json).
+In the catalog, `request.endpoint: "audio/tasks"` with `audioTaskOperations` opts in to a
+subset of operations. Old catalogs/models remain unchanged. Never log signed media URLs.
+
+`POST /v1/audio/tasks` and `GET /v1/audio/tasks/{id}` are independent of Speech,
+Voice Design and Video. Do not fall back to a billable speech call on unsupported gateways.
+The client sends a model, operation, and typed HTTPS references:
+
+```json
+{"model":"seed-audio-1.5","operation":"separation","input":"Separate vocals and music","references":[{"type":"audio","url":"https://media.example/input.mp3"}]}
+```
+
+Generation requires spoken text in `input` and accepts up to six audio references
+or one image (never both). Video scoring (`video`) requires a script and one video,
+optionally up to six audio references. Dubbing takes only one video and
+`target_language` (no script). Separation takes a separation instruction and exactly one audio
+reference (Seed: WAV/MP3, 2–360 seconds, ≤90 MB); do not send speech tuning parameters.
+Only expose supported operations. Provider endpoints, roles, credentials and resource IDs stay in the adapter.
+
+Require an identity-scoped `Idempotency-Key`: same key and body reuse the task, conflict returns
+409. Return `{"id":"task_123","status":"queued"}`; poll with the same principal and §11.4 states.
+On success return ordered `results` with type (audio/video/subtitle), HTTPS url and optional label
+and format (format is required if the URL path has no identifiable extension). Preserve all tracks; do not fabricate video or subtitles. Failures carry
+`error.message`. Polling never creates or bills a task. Price execution by model and operation.
 
 ## 11. Responses and Task Status
 

@@ -25,6 +25,7 @@ top-level `mode`; the gateway derives a provider call shape from media roles.
 | `POST /images/edits` | Image editing or generation with one or more reference images |
 | `POST /video/generations` | Submit an asynchronous video task |
 | `POST /audio/speech` | Synthesize speech or generate audio |
+| `POST /audio/tasks`, `GET /audio/tasks/{id}` | Optional async audio creation, video scoring, dubbing and separation (§10.5); not a speech fallback |
 | `POST /audio/voice-designs` | Create a reusable voice from a text description |
 
 Voice design is not speech synthesis. It uses a dedicated DTO and returns a
