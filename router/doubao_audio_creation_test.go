@@ -13,9 +13,11 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -52,6 +54,13 @@ func TestDoubaoAudioSeed15Lifecycle(t *testing.T) {
 			panic(http.ErrAbortHandler) // The provider read the request but the gateway gets no response.
 		case "timeout":
 			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		case "client-deadline":
+			select {
+			case <-r.Context().Done():
+			case <-time.After(4 * time.Second):
+				t.Error("Ark request did not time out")
+			}
 			return
 		case "incomplete-receipt":
 			io.WriteString(w, `{"content":{`)
@@ -117,6 +126,7 @@ func TestDoubaoAudioSeed15Lifecycle(t *testing.T) {
 	require.NoError(t, model.DB.Create(&speechChannel).Error)
 	require.NoError(t, speechChannel.AddAbilities(nil))
 	e := gin.New()
+	e.Use(middleware.RequestId())
 	SetRelayRouter(e)
 	req := func(method, path, body, key string, idempotency ...string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -217,13 +227,46 @@ func TestDoubaoAudioSeed15Lifecycle(t *testing.T) {
 		require.EqualValues(t, 1, speechCalls.Load())
 	})
 	require.EqualValues(t, 4, calls.Load())
+	t.Run("fixed price settlement", func(t *testing.T) {
+		oldPrices := ratio_setting.ModelPrice2JSONString()
+		t.Cleanup(func() {
+			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(oldPrices))
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{"billing_setting.billing_mode": `{"seed-audio-1.5":"tiered_expr","seed-audio-1.0":"tiered_expr"}`}))
+		})
+		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"seed-audio-1.5":0.125,"seed-audio-1.0":0.025}`))
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{"billing_setting.billing_mode": `{"seed-audio-1.5":"ratio","seed-audio-1.0":"ratio"}`}))
+		var before, after int
+		require.NoError(t, model.DB.Model(&user).Select("quota").Scan(&before).Error)
+		res := req("POST", endpoint, body, "ceaudioone", "fixed-price")
+		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		controller.DrainAudioTasks(context.Background())
+		var job model.AudioCreation
+		require.NoError(t, model.DB.First(&job, "id = ?", gjson.Get(res.Body.String(), "id").String()).Error)
+		require.Equal(t, "settled", job.BillingStatus)
+		require.Equal(t, 125000, job.ReservedQuota)
+		require.Equal(t, 125000, job.ActualQuota)
+		require.NoError(t, model.DB.Model(&user).Select("quota").Scan(&after).Error)
+		require.Equal(t, before-125000, after)
+		speech := req("POST", "/v1/audio/speech", `{"model":"seed-audio-1.0","input":"早上好","response_format":"mp3"}`, "ceaudioone")
+		require.Equal(t, http.StatusOK, speech.Code, speech.Body.String())
+		require.NoError(t, model.DB.Model(&user).Select("quota").Scan(&after).Error)
+		require.Equal(t, before-125000-25000, after)
+	})
 	require.NoError(t, model.DB.Model(&user).Select("quota").Scan(&balance).Error)
-	for _, outcome := range []string{"disconnect", "timeout", "incomplete-receipt"} {
+	for _, outcome := range []string{"disconnect", "timeout", "client-deadline", "incomplete-receipt"} {
 		t.Run(outcome, func(t *testing.T) {
+			if outcome == "client-deadline" {
+				client := service.GetHttpClient()
+				previous := client.Timeout
+				client.Timeout = time.Second
+				t.Cleanup(func() { client.Timeout = previous })
+			}
 			input := strings.Replace(body, "说你好", outcome, 1)
 			callsBefore := calls.Load()
 			res := req("POST", endpoint, input, "ceaudioone", outcome)
 			require.Equal(t, 200, res.Code)
+			requestID := res.Header().Get(common.RequestIdKey)
+			require.NotEmpty(t, requestID)
 			controller.DrainAudioTasks(context.Background())
 			id := gjson.Get(res.Body.String(), "id").String()
 			result := req("GET", endpoint+"/"+id, "", "ceaudioone")
@@ -235,6 +278,7 @@ func TestDoubaoAudioSeed15Lifecycle(t *testing.T) {
 			var job model.AudioCreation
 			require.NoError(t, model.DB.First(&job, "id = ?", id).Error)
 			require.Equal(t, "manual_review", job.BillingStatus)
+			require.Equal(t, requestID, job.RequestID)
 			require.NotEmpty(t, job.Failure)
 			require.Equal(t, 360000, job.ReservedQuota)
 			balance -= job.ReservedQuota
