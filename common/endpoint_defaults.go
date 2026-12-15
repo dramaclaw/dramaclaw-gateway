@@ -17,6 +17,7 @@ type EndpointInfo struct {
 
 // defaultEndpointInfoMap 保存内置端点的默认 Path 与 Method
 var defaultEndpointInfoMap = map[constant.EndpointType]EndpointInfo{
+	constant.EndpointTypeOpenAIAudioSpeech:     {Path: "/v1/audio/speech", Method: "POST"},
 	constant.EndpointTypeAudioTasks:            {Path: "/v1/audio/tasks", Method: "POST"},
 	constant.EndpointTypeOpenAI:                {Path: "/v1/chat/completions", Method: "POST"},
 	constant.EndpointTypeOpenAIResponse:        {Path: "/v1/responses", Method: "POST"},

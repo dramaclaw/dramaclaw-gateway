@@ -176,7 +176,7 @@ func setAudioCapabilities(m *dto.OpenAIModels) {
 	if constant.IsSeedAudio15Model(m.Id) && m.OwnedBy == "doubao_audio" {
 		m.Request = &dto.ModelRequestEndpoint{Endpoint: "audio/tasks"}
 		m.AudioTaskOperations = []string{"generation", "video", "dubbing", "separation"}
-		m.SupportedEndpointTypes = []constant.EndpointType{constant.EndpointTypeAudioTasks}
+		m.SupportedEndpointTypes = []constant.EndpointType{constant.EndpointTypeAudioTasks, constant.EndpointTypeOpenAIAudioSpeech}
 	} else {
 		m.Request = nil
 		m.AudioTaskOperations = nil

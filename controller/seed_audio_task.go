@@ -114,6 +114,10 @@ func CreateAudioTask(c *gin.Context) {
 		audioTaskError(c, 400, "invalid model mapping")
 		return
 	}
+	submitAudioCreation(c, info, r)
+}
+
+func submitAudioCreation(c *gin.Context, info *relaycommon.RelayInfo, r ark.Seed15Request) {
 	upstream := info.UpstreamModelName
 	if upstream == "seed-audio-1.5" {
 		upstream = constant.SeedAudio15Model
@@ -145,9 +149,14 @@ func CreateAudioTask(c *gin.Context) {
 			audioTaskError(c, 409, "Idempotency-Key already used with different input")
 			return
 		}
+		if r.OutputFormat != "" {
+			waitForSpeech(c, id, r.OutputFormat, nil)
+			return
+		}
 		writeAudioCreation(c, &task)
 		return
 	}
+	c.Set("seed_audio_creation", true)
 	maxSeconds := r.MaxBillableSeconds()
 	info.BillingRequestInput = audioDurationInput(r.Operation, maxSeconds*1000)
 	price, err := helper.ModelPriceHelper(c, info, 0, &types.TokenCountMeta{MaxTokens: maxSeconds})
@@ -178,9 +187,11 @@ func CreateAudioTask(c *gin.Context) {
 	worker.Request = c.Request.Clone(context.WithoutCancel(c.Request.Context()))
 	worker.Request.Body = http.NoBody
 	worker.Set(common.KeyBodyStorage, nil)
+	done := make(chan struct{})
 	audioWorkers.Add(1)
 	gopool.Go(func() {
 		defer audioWorkers.Done()
+		defer close(done)
 		ctx, cancel := context.WithTimeout(worker.Request.Context(), arkAudioTimeout)
 		defer cancel()
 		worker.Request = worker.Request.WithContext(ctx)
@@ -215,7 +226,11 @@ func CreateAudioTask(c *gin.Context) {
 			common.SysError("pending audio settlement " + task.ID + ": " + err.Error())
 		}
 	})
-	c.JSON(200, gin.H{"id": task.ID, "status": "queued"})
+	if r.OutputFormat != "" {
+		waitForSpeech(c, id, r.OutputFormat, done)
+		return
+	}
+	c.JSON(200, gin.H{"id": id, "status": "queued"})
 }
 
 func failAudioCreation(task *model.AudioCreation, from, message string) {
@@ -225,16 +240,22 @@ func failAudioCreation(task *model.AudioCreation, from, message string) {
 }
 
 func GetAudioTask(c *gin.Context) {
-	t, err := model.GetAudioCreation(c.Param("id"), common.GetContextKeyInt(c, constant.ContextKeyUserId), common.GetContextKeyInt(c, constant.ContextKeyTokenId))
+	if t := loadAudioCreation(c, c.Param("id")); t != nil {
+		writeAudioCreation(c, t)
+	}
+}
+
+func loadAudioCreation(c *gin.Context, id string) *model.AudioCreation {
+	t, err := model.GetAudioCreation(id, common.GetContextKeyInt(c, constant.ContextKeyUserId), common.GetContextKeyInt(c, constant.ContextKeyTokenId))
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		audioTaskError(c, 404, "audio task not found")
-		return
+		return nil
 	}
 	if err != nil {
 		audioTaskError(c, 500, "unable to load audio task")
-		return
+		return nil
 	}
-	writeAudioCreation(c, t)
+	return t
 }
 
 func writeAudioCreation(c *gin.Context, t *model.AudioCreation) {

@@ -6,6 +6,7 @@ import "github.com/QuantumNous/new-api/relaykit/types"
 // code compiling unchanged.
 type EndpointType = types.EndpointType
 
+const EndpointTypeOpenAIAudioSpeech EndpointType = "openai-audio-speech"
 const EndpointTypeAudioTasks EndpointType = "dc-media-audio-tasks"
 
 const (

@@ -13,6 +13,26 @@
 
 参考素材通过公网 HTTPS URL 传递。生成任务的参考音频支持 WAV、MP3，每段 2–30 秒、最多 15 MB。参考视频时长 4–360 秒。图片须单独作为参考素材。提示词可以按各自类型的顺序引用素材，如 `@音频1`。翻配使用方舟文档列出的目标语言代码。
 
+## 同步获取语音
+
+普通配音或参考音频生成可用 `POST /v1/audio/speech` 直接获取音频。下例中的 `BASE_URL` 是网关地址，`GATEWAY_KEY` 是网关令牌。请替换参考音频地址，普通配音可省略 `metadata`。
+
+```bash
+curl -fsS "${BASE_URL%/}/v1/audio/speech" \
+  -H "Authorization: Bearer ${GATEWAY_KEY}" \
+  -H "Idempotency-Key: ${OPERATION_ID:?请为本次操作设置唯一的 OPERATION_ID}" \
+  -H 'Content-Type: application/json' \
+  --data-binary '{
+    "model": "doubao-seed-audio-1-5-261128",
+    "input": "用 @音频1 的音色说，欢迎回来。",
+    "metadata": {"audio_url": "https://example.com/reference.wav"}
+  }' -D speech.headers -o speech.mp3
+```
+
+- `response_format` 默认为 `mp3`，也支持 `wav`、`opus`、`pcm`。可用 `instructions` 描述语气。多段参考请改用 `references`，与 `metadata.audio_url` 二选一。
+- 仅支持 `generation`。不支持流式输出、指定 `voice` ID 或调整 `speed`。视频参考配音、翻配和分轨请使用下方异步接口。
+- 任务受理后同步等待最多 5 分钟。若等待超时或音频下载失败，可用响应头 `X-Task-ID` 查询 `GET /v1/audio/tasks/{id}`。连接断开时可用相同幂等键和请求体重试。已受理任务继续执行，沿用原任务的计费规则。
+
 ## 创建与查询
 
 将 `BASE_URL` 设置为网关地址，将 `GATEWAY_KEY` 设置为客户的网关令牌。每次新的业务操作生成一个幂等键，同一次操作重试沿用原键和请求体。

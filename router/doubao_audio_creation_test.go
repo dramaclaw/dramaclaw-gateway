@@ -143,6 +143,7 @@ func TestDoubaoAudioSeed15Lifecycle(t *testing.T) {
 	}
 	catalog := req("GET", "/v1/models/"+constant.SeedAudio15Model, "", "ceaudioone")
 	require.Equal(t, "audio/tasks", gjson.Get(catalog.Body.String(), "request.endpoint").String())
+	require.JSONEq(t, `["dc-media-audio-tasks","openai-audio-speech"]`, gjson.Get(catalog.Body.String(), "supported_endpoint_types").Raw)
 	require.JSONEq(t, `["generation","video","dubbing","separation"]`, gjson.Get(catalog.Body.String(), "audioTaskOperations").Raw)
 	const endpoint = "/v1/audio/tasks"
 	const body = `{"model":"seed-audio-1.5","operation":"video","input":"说你好","references":[{"type":"video","url":"https://cdn.example/v.mov?sig=x"},{"type":"audio","url":"https://cdn.example/a.wav"}]}`
@@ -322,4 +323,107 @@ func TestDoubaoAudioSeed15Lifecycle(t *testing.T) {
 		require.Equal(t, 400, current)
 		require.Equal(t, callsBefore+1, calls.Load())
 	})
+}
+
+type speechTransport func(*http.Request) (*http.Response, error)
+
+func (f speechTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestSeed15Speech(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	service.InitHttpClient()
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.AudioCreation{}, &model.Log{}, &model.UserSubscription{}, &model.QuotaData{}))
+	oldCache, oldBatch, oldUnit := common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.QuotaPerUnit
+	common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.QuotaPerUnit = false, false, 1000000
+	t.Cleanup(func() {
+		common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.QuotaPerUnit = oldCache, oldBatch, oldUnit
+	})
+	settings := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(k, v string) error { settings[k] = v; return nil }))
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(settings)) })
+
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{"billing_setting.billing_mode": `{"public-audio":"tiered_expr"}`, "billing_setting.billing_expr": `{"public-audio":"ao * 1.0"}`}))
+	var posts atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
+		assert.Equal(t, "/api/v3/contents/generations", r.URL.Path)
+		assert.Equal(t, "Bearer ark-key", r.Header.Get("Authorization"))
+		b, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.Equal(t, constant.SeedAudio15Model, gjson.GetBytes(b, "model").String())
+		switch gjson.GetBytes(b, "content.0.text").String() {
+		case "你好":
+			assert.Equal(t, "mp3", gjson.GetBytes(b, "output_format").String())
+			assert.Equal(t, 1, len(gjson.GetBytes(b, "content").Array()))
+		case "轻声说\n欢迎回来":
+			assert.Equal(t, "wav", gjson.GetBytes(b, "output_format").String())
+			assert.JSONEq(t, `{"role":"reference_audio","type":"audio_url","audio_url":{"url":"https://example.org/ref.wav"}}`, gjson.GetBytes(b, "content.1").Raw)
+			cancel() // Disconnect the caller after Ark has received the reference.
+		default:
+			t.Error("unexpected Ark request")
+		}
+		io.WriteString(w, `{"content":{"audios":[{"url":"https://8.8.8.8/signed"}]},"usage":{"duration_ms":3000}}`)
+	}))
+	defer server.Close()
+	client := service.GetSSRFProtectedHTTPClient()
+	old := client.Transport
+	defer func() { client.Transport = old }()
+	data := "ID3sample-audio"
+	client.Transport = speechTransport(func(r *http.Request) (*http.Response, error) {
+		assert.Empty(t, r.Header.Get("Authorization"))
+		assert.Equal(t, "https://8.8.8.8/signed", r.URL.String())
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/octet-stream"}}, Body: io.NopCloser(strings.NewReader(data))}, nil
+	})
+	user := model.User{Username: "seed15speech", Group: "default", Status: common.UserStatusEnabled, Quota: 12000000}
+	require.NoError(t, model.DB.Create(&user).Error)
+	token := model.Token{UserId: user.Id, Key: "cespeechkey", ExpiredTime: -1, Status: common.TokenStatusEnabled, UnlimitedQuota: true}
+	require.NoError(t, model.DB.Create(&token).Error)
+	mapping := `{"public-audio":"seed-audio-1.5"}`
+	ch := model.Channel{Type: constant.ChannelTypeDoubaoAudio, Group: "default", Models: "public-audio", Key: "ark-key", Status: common.ChannelStatusEnabled, BaseURL: &server.URL, ModelMapping: &mapping}
+	require.NoError(t, model.DB.Create(&ch).Error)
+	require.NoError(t, ch.AddAbilities(nil))
+	engine := gin.New()
+	engine.Use(middleware.RequestId())
+	SetRelayRouter(engine)
+	deadline, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	send := func(ctx context.Context, key, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "/v1/audio/speech", strings.NewReader(body)).WithContext(ctx)
+		r.Header.Set("Authorization", "Bearer "+token.Key)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Idempotency-Key", key)
+		out := httptest.NewRecorder()
+		engine.ServeHTTP(out, r)
+		return out
+	}
+	for _, field := range []string{`"operation":"separation"`, `"stream":true`, `"metadata":{"audio_url":"https://127.0.0.1/x"}`, `"voice":"preset"`} {
+		require.Equal(t, 400, send(deadline, "invalid", `{"model":"public-audio","input":"你好",`+field+`}`).Code)
+	}
+	require.Zero(t, posts.Load())
+	out := send(deadline, "plain", `{"model":"public-audio","input":"你好"}`)
+	require.Equal(t, 200, out.Code, out.Body.String())
+	require.Equal(t, "audio/mpeg", out.Header().Get("Content-Type"))
+	require.Equal(t, data, out.Body.String())
+	const clone = `{"model":"public-audio","instructions":"轻声说","input":"欢迎回来","metadata":{"audio_url":"https://example.org/ref.wav"},"response_format":"wav"}`
+	interrupted := send(ctx, "clone", clone)
+	controller.DrainAudioTasks(deadline)
+	require.Equal(t, 504, interrupted.Code, interrupted.Body.String())
+	id := interrupted.Header().Get("X-Task-ID")
+	require.NotEmpty(t, id)
+	require.Equal(t, 502, send(deadline, "clone", clone).Code) // MP3 bytes cannot be delivered as WAV.
+	data = "RIFF1234WAVEdata"
+	replay := send(deadline, "clone", clone)
+	require.Equal(t, 200, replay.Code, replay.Body.String())
+	require.Equal(t, id, replay.Header().Get("X-Task-ID"))
+	require.Equal(t, "audio/wav", replay.Header().Get("Content-Type"))
+	require.Equal(t, data, replay.Body.String())
+	require.Equal(t, 409, send(deadline, "clone", strings.Replace(clone, `"wav"`, `"mp3"`, 1)).Code)
+	require.EqualValues(t, 2, posts.Load())
+	task, err := model.GetAudioCreation(id, user.Id, token.Id)
+	require.NoError(t, err)
+	require.Equal(t, 360, task.ReservedQuota)
+	require.Equal(t, 3, task.ActualQuota)
+	require.Equal(t, "wav", gjson.Get(task.Results, "0.format").String())
 }

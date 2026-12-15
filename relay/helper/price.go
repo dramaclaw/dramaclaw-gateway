@@ -287,7 +287,7 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, promptT
 		C:   float64(estimatedCompletionTokens),
 		Len: float64(promptTokens),
 	}
-	if c != nil && c.Request != nil && c.Request.URL != nil && c.Request.URL.Path == "/v1/audio/tasks" {
+	if c != nil && (c.GetBool("seed_audio_creation") || c.Request != nil && c.Request.URL != nil && c.Request.URL.Path == "/v1/audio/tasks") {
 		estimated.AO = float64(estimatedCompletionTokens)
 		if billingexpr.UsedVars(exprStr)["ao"] {
 			estimated.C = 0

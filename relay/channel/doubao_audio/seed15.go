@@ -28,6 +28,8 @@ type Reference struct {
 }
 
 type Seed15Request struct {
+	// Set only by the speech route. Omitted for existing asynchronous request hashes.
+	OutputFormat   string      `json:"output_format,omitempty"`
 	Model          string      `json:"model"`
 	Operation      string      `json:"operation"`
 	Input          string      `json:"input"`
@@ -61,6 +63,13 @@ func (r Seed15Request) MaxBillableSeconds() int {
 	return 360
 }
 
+func (r Seed15Request) format() string {
+	if r.OutputFormat == "" {
+		return "wav"
+	}
+	return r.OutputFormat
+}
+
 func (r Seed15Request) Payload(model string) ([]byte, error) {
 	if strings.TrimSpace(r.Model) == "" {
 		return nil, errors.New("model is required")
@@ -76,7 +85,7 @@ func (r Seed15Request) Payload(model string) ([]byte, error) {
 		}
 		content = append(content, map[string]string{"type": "text", "text": r.Input})
 	}
-	payload := map[string]any{"model": model, "output_format": "wav"}
+	payload := map[string]any{"model": model, "output_format": r.format()}
 	counts := map[string]int{}
 	for _, ref := range r.References {
 		switch ref.Type {
@@ -213,7 +222,7 @@ func (r Seed15Request) decodeResult(body io.Reader) ([]Artifact, int, error) {
 		if label == "" {
 			label = track.Type
 		}
-		results = append(results, Artifact{Type: "audio", URL: track.URL, Format: "wav", Label: label})
+		results = append(results, Artifact{Type: "audio", URL: track.URL, Format: r.format(), Label: label})
 	}
 	if raw := out.Content.VideoURL; raw != "" {
 		if !publicURL(raw) {
