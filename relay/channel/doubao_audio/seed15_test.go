@@ -95,3 +95,19 @@ func TestSeed15TrackAndUsageBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestSeed15AudioResultFormat(t *testing.T) {
+	for _, tc := range []struct{ url, explicit, requested, want string }{
+		{"file.mp3", " WAV ", "mp3", "wav"},
+		{"track.WAV?signature=a.mp3", "", "mp3", "wav"},
+		{"signed", "", "mp3", "mp3"},
+		{"signed.bin", "", "", "wav"},
+		{"track.ogg", "", "ogg_opus", "ogg_opus"},
+	} {
+		body := fmt.Sprintf(`{"content":{"audios":[{"url":"https://cdn.example/%s","format":"%s"}]},"usage":{"duration_ms":1000}}`, tc.url, tc.explicit)
+		results, _, err := (Seed15Request{Operation: "generation", OutputFormat: tc.requested}).decodeResult(strings.NewReader(body))
+		require.NoError(t, err)
+		require.Len(t, results, 1)
+		require.Equal(t, tc.want, results[0].Format, tc.url)
+	}
+}

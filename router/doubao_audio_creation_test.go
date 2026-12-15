@@ -357,6 +357,9 @@ func TestSeed15Speech(t *testing.T) {
 		case "你好":
 			assert.Equal(t, "mp3", gjson.GetBytes(b, "output_format").String())
 			assert.Equal(t, 1, len(gjson.GetBytes(b, "content").Array()))
+		case "format mismatch":
+			io.WriteString(w, `{"content":{"audios":[{"url":"https://8.8.8.8/file.mp3","format":"wav"}]},"usage":{"duration_ms":3000}}`)
+			return
 		case "轻声说\n欢迎回来":
 			assert.Equal(t, "wav", gjson.GetBytes(b, "output_format").String())
 			assert.JSONEq(t, `{"role":"reference_audio","type":"audio_url","audio_url":{"url":"https://example.org/ref.wav"}}`, gjson.GetBytes(b, "content.1").Raw)
@@ -434,6 +437,7 @@ func TestSeed15Speech(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer "+token.Key)
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Idempotency-Key", key)
+		r.Header.Set("Origin", "https://client.example")
 		out := httptest.NewRecorder()
 		engine.ServeHTTP(out, r)
 		return out
@@ -452,7 +456,12 @@ func TestSeed15Speech(t *testing.T) {
 	require.Equal(t, 504, interrupted.Code, interrupted.Body.String())
 	id := interrupted.Header().Get("X-Task-ID")
 	require.NotEmpty(t, id)
-	require.Equal(t, 502, send(deadline, "clone", clone).Code) // MP3 bytes cannot be delivered as WAV.
+	failed := send(deadline, "clone", clone) // MP3 bytes cannot be delivered as WAV.
+	require.Equal(t, 502, failed.Code)
+	for _, res := range []*httptest.ResponseRecorder{interrupted, failed} {
+		require.Equal(t, id, res.Result().Header.Get("X-Task-ID"))
+		require.Contains(t, strings.ToLower(res.Result().Header.Get("Access-Control-Expose-Headers")), "x-task-id")
+	}
 	data = "RIFF1234WAVEdata"
 	replay := send(deadline, "clone", clone)
 	require.Equal(t, 200, replay.Code, replay.Body.String())
@@ -466,4 +475,15 @@ func TestSeed15Speech(t *testing.T) {
 	require.Equal(t, 360, task.ReservedQuota)
 	require.Equal(t, 3, task.ActualQuota)
 	require.Equal(t, "wav", gjson.Get(task.Results, "0.format").String())
+
+	mismatch := send(deadline, "mismatch", `{"model":"public-audio","input":"format mismatch","response_format":"mp3"}`)
+	require.Equal(t, 502, mismatch.Code)
+	taskID := mismatch.Result().Header.Get("X-Task-ID")
+	require.NotEmpty(t, taskID)
+	query := httptest.NewRequest("GET", "/v1/audio/tasks/"+taskID, nil)
+	query.Header.Set("Authorization", "Bearer "+token.Key)
+	result := httptest.NewRecorder()
+	engine.ServeHTTP(result, query)
+	require.Equal(t, 200, result.Code, result.Body.String())
+	require.Equal(t, "wav", gjson.Get(result.Body.String(), "results.0.format").String())
 }

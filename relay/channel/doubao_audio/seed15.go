@@ -196,6 +196,7 @@ func (r Seed15Request) decodeResult(body io.Reader) ([]Artifact, int, error) {
 		Content struct {
 			Audios []struct {
 				URL         string `json:"url"`
+				Format      string `json:"format"`
 				Description string `json:"description"`
 				Type        string `json:"type"`
 			} `json:"audios"`
@@ -222,7 +223,20 @@ func (r Seed15Request) decodeResult(body io.Reader) ([]Artifact, int, error) {
 		if label == "" {
 			label = track.Type
 		}
-		results = append(results, Artifact{Type: "audio", URL: track.URL, Format: r.format(), Label: label})
+		format := strings.ToLower(strings.TrimSpace(track.Format))
+		if format == "" {
+			u, _ := url.ParseRequestURI(track.URL) // validated by publicURL above
+			switch ext := strings.ToLower(path.Ext(u.Path)); ext {
+			case ".wav", ".mp3", ".pcm", ".ogg", ".opus", ".ogg_opus":
+				format = ext[1:]
+			default:
+				format = r.format()
+			}
+		}
+		if format == "opus" || (format == "ogg" && r.format() == "ogg_opus") {
+			format = "ogg_opus"
+		}
+		results = append(results, Artifact{Type: "audio", URL: track.URL, Format: format, Label: label})
 	}
 	if raw := out.Content.VideoURL; raw != "" {
 		if !publicURL(raw) {
