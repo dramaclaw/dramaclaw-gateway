@@ -164,7 +164,8 @@ POST /audio/voice-designs
 
 Voice Design Profile 创建的是后续语音合成可引用的音色资源，响应为 JSON，不得复用 `/audio/speech` 的音频二进制响应语义。两个 Profile 的供应商字段都必须由适配器显式转换，不得原样透传未知字段。
 
-当前版本只定义音频生成，不定义 `/audio/transcriptions` 或 `/audio/translations`。
+异步创作可选用 §10.8 的 `POST /audio/tasks` 和 `GET /audio/tasks/{id}`。
+视频翻配不等于通用转录或翻译接口，不定义 `/audio/transcriptions` 或 `/audio/translations`。
 
 基础语音合成结构：
 
@@ -859,6 +860,36 @@ DramaClaw 必须支持音频二进制、规范 JSON URL 和规范 Base64 三种�
 - Speech Profile 新增可选 `stream` boolean；`stream=true` 在支持的模型上返回原始音频块，不是 SSE 或 JSON。音频格式仍由 `response_format` 指定。音频输出后不得追加 JSON 错误或自动换渠道重试；客户端需要处理断流。
 - 同一音色的并发上限由网关能力约束，首期 RelayClaw 实现为串行占用，冲突返回 409。持久音色成功使用后仍可复用，不执行临时音色的一次使用后删除。
 - 创建与合成分别计费。结果不明时保留待核对状态与已预扣费用，不自动重复扣费或退款。原始录音保留期限与音色资源保留期限是两回事。
+
+### 10.8 异步音频创作（可选扩展）
+
+[提交请求 JSON Schema](./docs/dc-media/audio-task.request.schema.json)。模型目录用
+`request.endpoint: "audio/tasks"` 与 `audioTaskOperations` 声明允许操作的子集；
+未声明此扩展的旧目录和模型保持原行为。签名媒体 URL 不可写入日志。
+
+新增 `POST /v1/audio/tasks` 和 `GET /v1/audio/tasks/{id}`。这是独立能力；
+不改变 Speech、Voice Design 或视频接口。不支持的网关应返回不支持，不应回退到付费的语音合成。
+平台私有的 `/api/v1/voice`、资源 ID 和 Key 均由渠道适配器处理。
+
+| operation | input | references（公开 HTTPS URL） | 其他 |
+| --- | --- | --- | --- |
+| generation | 完整台词，可附风格 | 无、最多 6 个 audio，或 1 个 image | 图片与音频互斥 |
+| video | 完整配音台词 | 1 个 video，可加最多 6 个 audio | 不提取视频对白 |
+| dubbing | 不传 | 仅 1 个 video | 必填 target_language |
+| separation | 分离目标 | 仅 1 个 audio | 不传语速、音量、音高 |
+
+示例：请求头 `Idempotency-Key: <业务操作唯一键>`，JSON：
+
+```json
+{"model":"seed-audio-1.5","operation":"separation","input":"分离人声和背景音乐","references":[{"type":"audio","url":"https://media.example/input.mp3"}]}
+```
+
+网关按调用身份隔离任务与幂等键。同键、同请求返回同一任务，内容冲突返回 409；
+创建返回 `{"id":"task_123","status":"queued"}`。查询沿用 §11.4 状态，成功返回有序
+`results` 数组，各项含 `type`（audio/video/subtitle）、公开 HTTPS `url`，
+可选 `label`、`format`；URL 路径无可识别后缀时必须提供 format。不得将多个音轨折叠成首条，也不得虚构字幕或视频产物。
+失败返回 `error.message`。查询不生成、不扣费；执行和定价按模型及 operation 区分。
+仅声明已实现的操作；例如 Seed 分轨接收 1 个 2–360 秒且不超过 90 MB 的 WAV/MP3。
 
 ## 11. 响应与任务状态
 

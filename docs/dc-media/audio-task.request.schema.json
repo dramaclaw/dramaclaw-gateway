@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DC-Media asynchronous audio task creation",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["model", "operation"],
+  "properties": {
+    "model": {"type": "string", "pattern": "\\S"},
+    "operation": {"enum": ["generation", "video", "dubbing", "separation"]},
+    "input": {"type": "string", "pattern": "\\S"},
+    "target_language": {"type": "string", "pattern": "^[a-z]{2,3}(-[A-Z]{2})?$"},
+    "references": {
+      "type": "array", "maxItems": 7,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["type", "url"],
+        "properties": {
+          "type": {"enum": ["audio", "video", "image"]},
+          "url": {"type": "string", "format": "uri", "pattern": "^https://(?:\\[[^\\s/?#@\\[\\]]+\\]|[^\\s/?#:@\\[\\]]+)(?::[0-9]+)?(?:[/?#]|$)"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "audio": {"properties": {"type": {"const": "audio"}}},
+    "video": {"properties": {"type": {"const": "video"}}},
+    "image": {"properties": {"type": {"const": "image"}}}
+  },
+  "oneOf": [
+    {"properties": {"operation": {"const": "generation"},
+      "references": {"anyOf": [
+        {"maxItems": 6, "items": {"$ref": "#/$defs/audio"}},
+        {"maxItems": 1, "items": {"$ref": "#/$defs/image"}}
+      ]}}, "required": ["input"], "not": {"required": ["target_language"]}},
+    {"properties": {"operation": {"const": "video"},
+      "references": {"contains": {"$ref": "#/$defs/video"}, "minContains": 1, "maxContains": 1,
+        "items": {"anyOf": [{"$ref": "#/$defs/video"}, {"$ref": "#/$defs/audio"}]}}},
+      "required": ["input", "references"], "not": {"required": ["target_language"]}},
+    {"properties": {"operation": {"const": "dubbing"},
+      "references": {"minItems": 1, "maxItems": 1, "items": {"$ref": "#/$defs/video"}}},
+      "required": ["target_language", "references"], "not": {"required": ["input"]}},
+    {"properties": {"operation": {"const": "separation"},
+      "references": {"minItems": 1, "maxItems": 1, "items": {"$ref": "#/$defs/audio"}}},
+      "required": ["input", "references"], "not": {"required": ["target_language"]}}
+  ]
+}
