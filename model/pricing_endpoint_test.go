@@ -292,3 +292,27 @@ func TestCacheUpdateChannelSyncsAdvancedCustomConfig(t *testing.T) {
 
 	assert.Nil(t, channel2advancedCustomConfig[401])
 }
+
+func TestSeed15AliasEndpoints(t *testing.T) {
+	resetPricingEndpointTestTables(t)
+	for i, tc := range []struct {
+		name, target string
+		channel      int
+	}{
+		{"alias", "seed-audio-1.5", constant.ChannelTypeDoubaoAudio},
+		{"legacy", "seed-audio-1.0", constant.ChannelTypeDoubaoAudio},
+		{"other", "seed-audio-1.5", constant.ChannelTypeOpenAI},
+		{"loop", "intermediate", constant.ChannelTypeDoubaoAudio},
+	} {
+		id := i + 1
+		insertPreferredOwnerCandidate(t, id, tc.name, "default", tc.channel, 0, 0, common.ChannelStatusEnabled, true)
+		mapping := fmt.Sprintf(`{"%s":"%s","intermediate":"loop"}`, tc.name, tc.target)
+		require.NoError(t, DB.Model(&Channel{}).Where("id = ?", id).Update("model_mapping", mapping).Error)
+	}
+	byModel := pricingEndpointTypesFromPricing(GetPricing())
+	require.Equal(t, []constant.EndpointType{constant.EndpointTypeAudioTasks, constant.EndpointTypeOpenAIAudioSpeech}, byModel["alias"])
+	for _, name := range []string{"legacy", "other", "loop"} {
+		require.Contains(t, byModel, name)
+		require.NotContains(t, byModel[name], constant.EndpointTypeAudioTasks)
+	}
+}

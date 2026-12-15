@@ -27,13 +27,31 @@ type Ability struct {
 
 type AbilityWithChannel struct {
 	Ability
-	ChannelType int `json:"channel_type"`
+	ChannelType  int    `json:"channel_type"`
+	AudioMapping string `json:"-"`
+}
+
+// Only load mapping data for DoubaoAudio. Never expose upstream names in the catalog.
+const audioMappingColumn = "CASE WHEN channels.type = ? THEN channels.model_mapping END AS audio_mapping"
+
+func (a AbilityWithChannel) EndpointModel() string {
+	if a.ChannelType != constant.ChannelTypeDoubaoAudio {
+		return a.Model
+	}
+	upstream, err := common.ResolveMappedModelName(a.AudioMapping, a.Model)
+	if err != nil {
+		return ""
+	}
+	if constant.IsSeedAudio15Model(a.Model) && strings.HasPrefix(upstream, "ep-") {
+		return a.Model
+	}
+	return upstream
 }
 
 func GetAllEnableAbilityWithChannels() ([]AbilityWithChannel, error) {
 	var abilities []AbilityWithChannel
 	err := DB.Table("abilities").
-		Select("abilities.*, channels.type as channel_type").
+		Select("abilities.*, channels.type as channel_type, "+audioMappingColumn, constant.ChannelTypeDoubaoAudio).
 		Joins("left join channels on abilities.channel_id = channels.id").
 		Where("abilities.enabled = ?", true).
 		Scan(&abilities).Error
@@ -108,10 +126,17 @@ func getChannelQuery(group string, model string, retry int) (*gorm.DB, error) {
 func GetChannel(group string, model string, retry int, requestPath string) (*Channel, error) {
 	var abilities []Ability
 
-	var err error = nil
-	channelQuery, err := getChannelQuery(group, model, retry)
-	if err != nil {
-		return nil, err
+	var channelQuery *gorm.DB
+	var err error
+	if requestPath == "/v1/audio/tasks" {
+		eligible := DB.Model(&Channel{}).Select("id").Where("type = ? AND status = ?", constant.ChannelTypeDoubaoAudio, common.ChannelStatusEnabled)
+		eligibleAbilities := DB.Model(&Ability{}).Where(commonGroupCol+" = ? AND model = ? AND enabled = ? AND channel_id IN (?)", group, model, true, eligible)
+		channelQuery = eligibleAbilities.Session(&gorm.Session{}).Where("priority = (?)", eligibleAbilities.Session(&gorm.Session{}).Select("MAX(priority)"))
+	} else {
+		channelQuery, err = getChannelQuery(group, model, retry)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) || common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
 		err = channelQuery.Order("weight DESC").Find(&abilities).Error

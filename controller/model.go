@@ -91,6 +91,7 @@ func init() {
 	}
 	openAIModelsMap = make(map[string]dto.OpenAIModels)
 	for _, aiModel := range openAIModels {
+		setAudioCapabilities(&aiModel, constant.IsSeedAudio15Model(aiModel.Id) && aiModel.OwnedBy == "doubao_audio")
 		openAIModelsMap[aiModel.Id] = aiModel
 	}
 	channelId2Models = make(map[int][]string)
@@ -129,29 +130,35 @@ func channelOwnerName(channelType int) string {
 	return strings.ToLower(constant.GetChannelTypeName(channelType))
 }
 
-func getPreferredModelOwners(modelNames []string, groups []string) map[string]string {
-	channelTypes, err := model.GetPreferredModelOwnerChannelTypes(modelNames, groups)
+type catalogOwner struct {
+	name   string
+	seed15 bool
+}
+
+func getPreferredModelOwners(modelNames []string, groups []string) map[string]catalogOwner {
+	abilities, err := model.GetPreferredModelOwners(modelNames, groups)
 	if err != nil {
-		common.SysLog(fmt.Sprintf("GetPreferredModelOwnerChannelTypes error: %v", err))
-		return map[string]string{}
+		common.SysLog(fmt.Sprintf("GetPreferredModelOwners error: %v", err))
+		return map[string]catalogOwner{}
 	}
 
 	ownerByChannelType := make(map[int]string)
-	owners := make(map[string]string, len(channelTypes))
-	for modelName, channelType := range channelTypes {
+	owners := make(map[string]catalogOwner, len(abilities))
+	for modelName, ability := range abilities {
+		channelType := ability.ChannelType
 		owner, ok := ownerByChannelType[channelType]
 		if !ok {
 			owner = channelOwnerName(channelType)
 			ownerByChannelType[channelType] = owner
 		}
 		if owner != "" {
-			owners[modelName] = owner
+			owners[modelName] = catalogOwner{name: owner, seed15: channelType == constant.ChannelTypeDoubaoAudio && constant.IsSeedAudio15Model(ability.EndpointModel())}
 		}
 	}
 	return owners
 }
 
-func buildOpenAIModel(modelName string, ownerByModel map[string]string) dto.OpenAIModels {
+func buildOpenAIModel(modelName string, ownerByModel map[string]catalogOwner) dto.OpenAIModels {
 	var oaiModel dto.OpenAIModels
 	if staticModel, ok := openAIModelsMap[modelName]; ok {
 		oaiModel = staticModel
@@ -163,11 +170,29 @@ func buildOpenAIModel(modelName string, ownerByModel map[string]string) dto.Open
 			OwnedBy: "custom",
 		}
 	}
-	if owner, ok := ownerByModel[modelName]; ok && owner != "" {
-		oaiModel.OwnedBy = owner
+	owner := ownerByModel[modelName]
+	if owner.name != "" {
+		oaiModel.OwnedBy = owner.name
 	}
 	oaiModel.SupportedEndpointTypes = model.GetModelSupportEndpointTypes(modelName)
+	setAudioCapabilities(&oaiModel, owner.seed15)
 	return oaiModel
+}
+
+func setAudioCapabilities(m *dto.OpenAIModels, seed15 bool) {
+	if seed15 {
+		m.Request = &dto.ModelRequestEndpoint{Endpoint: "audio/tasks"}
+		m.AudioTaskOperations = []string{"generation", "video", "dubbing", "separation"}
+		m.SupportedEndpointTypes = []constant.EndpointType{constant.EndpointTypeAudioTasks, constant.EndpointTypeOpenAIAudioSpeech}
+	} else {
+		m.Request = nil
+		m.AudioTaskOperations = nil
+		// Pricing aggregates endpoints across groups. A same-name model in
+		// another group must not grant this owner Seed Audio capabilities.
+		if lo.Contains(m.SupportedEndpointTypes, constant.EndpointTypeAudioTasks) {
+			m.SupportedEndpointTypes = lo.Without(m.SupportedEndpointTypes, constant.EndpointTypeAudioTasks, constant.EndpointTypeOpenAIAudioSpeech)
+		}
+	}
 }
 
 type modelListGroups struct {
@@ -206,7 +231,7 @@ func getModelListGroups(c *gin.Context) (modelListGroups, error) {
 	}, nil
 }
 
-func ListModels(c *gin.Context, modelType int) {
+func visibleModels(c *gin.Context, filter string) ([]dto.OpenAIModels, error) {
 	acceptUnsetRatioModel := operation_setting.SelfUseModeEnabled
 	if !acceptUnsetRatioModel {
 		userId := c.GetInt("id")
@@ -221,11 +246,7 @@ func ListModels(c *gin.Context, modelType int) {
 	userModelNames := make([]string, 0)
 	groups, err := getModelListGroups(c)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "get user group failed",
-		})
-		return
+		return nil, err
 	}
 	ownerGroups := groups.ownerGroups
 	modelLimitEnable := common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled)
@@ -241,6 +262,9 @@ func ListModels(c *gin.Context, modelType int) {
 	}
 	models := service.GetGroupsEnabledModels(ownerGroups)
 	for _, modelName := range models {
+		if filter != "" && modelName != filter {
+			continue
+		}
 		if modelLimitEnable {
 			matchingName := ratio_setting.FormatMatchingModelName(modelName)
 			if !tokenModelLimit[modelName] && !tokenModelLimit[matchingName] {
@@ -253,7 +277,7 @@ func ListModels(c *gin.Context, modelType int) {
 		userModelNames = append(userModelNames, modelName)
 	}
 
-	ownerByModel := map[string]string{}
+	ownerByModel := map[string]catalogOwner{}
 	if len(ownerGroups) > 0 {
 		ownerByModel = getPreferredModelOwners(userModelNames, ownerGroups)
 	}
@@ -262,6 +286,15 @@ func ListModels(c *gin.Context, modelType int) {
 		userOpenAiModels = append(userOpenAiModels, buildOpenAIModel(modelName, ownerByModel))
 	}
 
+	return userOpenAiModels, nil
+}
+
+func ListModels(c *gin.Context, modelType int) {
+	userOpenAiModels, err := visibleModels(c, "")
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": "get user group failed"})
+		return
+	}
 	switch modelType {
 	case constant.ChannelTypeAnthropic:
 		useranthropicModels := make([]dto.AnthropicModel, len(userOpenAiModels))
@@ -329,7 +362,13 @@ func EnabledListModels(c *gin.Context) {
 
 func RetrieveModel(c *gin.Context, modelType int) {
 	modelId := c.Param("model")
-	if aiModel, ok := openAIModelsMap[modelId]; ok {
+	aiModel, ok := openAIModelsMap[modelId]
+	if !ok && modelType == constant.ChannelTypeOpenAI {
+		if items, err := visibleModels(c, modelId); err == nil && len(items) == 1 && items[0].Request != nil {
+			aiModel, ok = items[0], true
+		}
+	}
+	if ok {
 		switch modelType {
 		case constant.ChannelTypeAnthropic:
 			c.JSON(200, dto.AnthropicModel{

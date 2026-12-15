@@ -71,6 +71,8 @@ func SetRelayRouter(router *gin.Engine) {
 	relayV1Router.Use(middleware.SystemPerformanceCheck())
 	relayV1Router.Use(middleware.TokenAuth())
 	relayV1Router.Use(middleware.ModelRequestRateLimit())
+	relayV1Router.POST("/audio/tasks", middleware.Distribute(), controller.CreateAudioTask)
+	relayV1Router.GET("/audio/tasks/:id", controller.GetAudioTask)
 	{
 		// WebSocket 路由（统一到 Relay）
 		wsRouter := relayV1Router.Group("")
@@ -133,9 +135,7 @@ func SetRelayRouter(router *gin.Engine) {
 		httpRouter.POST("/audio/translations", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatOpenAIAudio)
 		})
-		httpRouter.POST("/audio/speech", func(c *gin.Context) {
-			controller.Relay(c, types.RelayFormatOpenAIAudio)
-		})
+		httpRouter.POST("/audio/speech", controller.AudioSpeech)
 
 		// rerank related routes
 		httpRouter.POST("/rerank", func(c *gin.Context) {

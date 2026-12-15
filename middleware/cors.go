@@ -11,7 +11,9 @@ func CORS() gin.HandlerFunc {
 	config.AllowAllOrigins = true
 	config.AllowCredentials = true
 	config.AllowMethods = []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"}
-	config.AllowHeaders = []string{"*"}
+	// Browsers require an explicit Authorization entry even with a wildcard.
+	config.AllowHeaders = []string{"*", "Authorization", "Content-Type", "Idempotency-Key"}
+	config.ExposeHeaders = []string{"X-Task-ID"}
 	return cors.New(config)
 }
 

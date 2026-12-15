@@ -13,6 +13,7 @@ capabilities. This table records human verification and known gaps.
 | ComfyUI | `relay/channel/task/comfyui/` | DC-Media local video adaptation exists | Add reusable workflows, media-node coverage, and end-to-end examples |
 | MiniMax / Hailuo | `relay/channel/task/hailuo/` | H3 and related video work exists; verify per model | Add model limits, frame-role, and reference-media contract tests |
 | VolcEngine / DoubaoVideo | `relay/channel/task/doubao/` | DC-Media video conversion exists | Document model boundaries and provider error mapping |
+| DoubaoAudio | `relay/channel/doubao_audio/` | Seed Audio 1.5 text and multimodal reference audio generation, audio separation, and video dubbing tested with a mock Ark server. [Integration guide](../doubao-audio.md) | Verify with a live Ark account |
 | fal.ai | `relay/channel/fal/`, `relay/channel/task/fal/` | Sync media and async task adapters are registered | Add model fixtures and sanitized real-call evidence |
 | OpenRouter | `relay/channel/openai/` (channel type `20`) | Sync image generation, JSON / multipart references, and DC-Media aspect-ratio / resolution conversion are implemented. Official docs and model discovery were checked read-only; local fixtures cover the protocol, with no paid calls or real DramaClaw CE end-to-end result. See [OpenRouter](../openrouter.md) | Add real end-to-end evidence per model; check count, reference, size, and streaming limits |
 | Ali | `relay/channel/task/ali/` | Registered; full DC-Media coverage needs audit | Claim a protocol coverage audit and add missing-field tests |

@@ -107,13 +107,25 @@ type TaskPollSummary struct {
 // adaptor factory has not been wired yet, to avoid a nil call during startup.
 func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) TaskPollSummary {
 	summary := TaskPollSummary{}
-	if GetTaskAdaptorFunc == nil {
-		return summary
-	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
+	ids, err := model.PendingAudioBillingIDs(10)
+	if err != nil {
+		logger.LogError(ctx, "load pending audio settlements: "+err.Error())
+	}
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return summary
+		}
+		if err := model.SettleAudioCreation(id); err != nil {
+			logger.LogWarn(ctx, "audio settlement "+id+": "+err.Error())
+		}
+	}
+	if GetTaskAdaptorFunc == nil {
+		return summary
+	}
 	common.SysLog("任务进度轮询开始")
 	sweepTimedOutTasks(ctx)
 	allTasks := model.GetAllUnFinishSyncTasks(constant.TaskQueryLimit)

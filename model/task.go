@@ -334,7 +334,11 @@ func HasUnfinishedSyncTasks() bool {
 		Where("status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess, TaskStatusCancelled}).
 		Limit(1).
 		Pluck("id", &id).Error
-	return err == nil && id != 0
+	if err == nil && id != 0 {
+		return true
+	}
+	ids, _ := PendingAudioBillingIDs(1)
+	return len(ids) > 0
 }
 
 func GetByTaskId(userId int, taskId string) (*Task, bool, error) {

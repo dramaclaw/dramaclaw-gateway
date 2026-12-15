@@ -279,6 +279,49 @@ func CalcOpenRouterCacheCreateTokens(usage dto.Usage, priceData types.PriceData)
 		(promptCacheCreatePrice - quotaPrice)))
 }
 
+// PriceArkAudioReceipt freezes the actual price before any collection attempt.
+func PriceArkAudioReceipt(ctx *gin.Context, info *relaycommon.RelayInfo, task *model.AudioCreation, ms int) error {
+	seconds := (ms + 999) / 1000
+	usage := &dto.Usage{CompletionTokens: seconds, TotalTokens: seconds, CompletionTokenDetails: dto.OutputTokenDetails{AudioTokens: seconds}}
+	price := info.PriceData
+	actual, clamp := calculateAudioQuota(QuotaInfo{
+		ModelName: info.OriginModelName, UsePrice: price.UsePrice,
+		ModelPrice: price.ModelPrice, ModelRatio: price.ModelRatio, GroupRatio: price.GroupRatioInfo.GroupRatio,
+		OutputDetails: TokenDetails{AudioTokens: seconds},
+	})
+	noteQuotaClamp(info, clamp)
+	var tier *billingexpr.TieredResult
+	if snap := info.TieredBillingSnapshot; snap != nil {
+		if ok, quota, result := TryTieredSettle(info, BuildTieredTokenParams(usage, false, billingexpr.UsedVars(snap.ExprString))); ok {
+			actual, tier = quota, result
+		}
+	}
+	if task.SubscriptionID > 0 {
+		info.SubscriptionPostDelta = int64(actual - task.ReservedQuota)
+	}
+	task.ActualQuota = actual
+	other := GenerateAudioOtherInfo(ctx, info, usage, price.ModelRatio, price.GroupRatioInfo.GroupRatio,
+		ratio_setting.GetCompletionRatio(info.OriginModelName), ratio_setting.GetAudioRatio(info.OriginModelName),
+		ratio_setting.GetAudioCompletionRatio(info.OriginModelName), price.ModelPrice, price.GroupRatioInfo.GroupSpecialRatio)
+	other["task_id"], other["duration_ms"], other["reserved_quota"] = task.ID, ms, task.ReservedQuota
+	if tier != nil {
+		InjectTieredBillingInfo(other, info, tier)
+	}
+	attachQuotaSaturation(ctx, info, other)
+	log, err := common.Marshal(model.RecordTaskBillingLogParams{
+		RequestID: task.RequestID, UserId: task.UserID, TokenId: task.TokenID, ChannelId: task.ChannelID,
+		LogType: model.LogTypeConsume, ModelName: info.OriginModelName, Group: info.UsingGroup,
+		Quota: actual, Content: "Ark audio task", Other: other, NodeName: common.NodeName,
+		CompletionTokens: seconds, UseTimeSeconds: int(time.Since(info.StartTime).Seconds()),
+	})
+	if err != nil {
+		return err
+	}
+	task.BillingLog = string(log)
+	gopool.Go(func() { perfmetrics.RecordRelaySample(info, true, int64(seconds)) })
+	return nil
+}
+
 func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent string) {
 
 	var tieredUsedVars map[string]bool
@@ -319,6 +362,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		},
 		ModelName:  relayInfo.OriginModelName,
 		UsePrice:   usePrice,
+		ModelPrice: modelPrice,
 		ModelRatio: modelRatio,
 		GroupRatio: groupRatio,
 	}
@@ -392,7 +436,7 @@ func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
 		return nil
 	}
 	// 原子预扣：检查与扣减在同一操作中完成，并发请求不可能同时通过检查后超扣。
-	reserved, err := model.TryReserveTokenQuota(relayInfo.TokenId, relayInfo.TokenKey, quota, relayInfo.TokenUnlimited)
+	reserved, err := model.TryReserveTokenQuota(relayInfo.TokenId, relayInfo.TokenKey, quota, relayInfo.TokenUnlimited, relayInfo.DurablePreConsume)
 	if err != nil {
 		return err
 	}

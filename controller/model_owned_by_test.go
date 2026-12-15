@@ -49,7 +49,7 @@ func TestChannelOwnerNameUsesAdaptorChannelName(t *testing.T) {
 }
 
 func TestBuildOpenAIModelOverridesOwnedBy(t *testing.T) {
-	modelItem := buildOpenAIModel("gpt-5.4", map[string]string{"gpt-5.4": "openai"})
+	modelItem := buildOpenAIModel("gpt-5.4", map[string]catalogOwner{"gpt-5.4": {name: "openai"}})
 	require.Equal(t, "gpt-5.4", modelItem.Id)
 	require.Equal(t, "openai", modelItem.OwnedBy)
 }

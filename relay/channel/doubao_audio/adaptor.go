@@ -100,6 +100,9 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 	if info.RelayMode != relayconstant.RelayModeAudioSpeech {
 		return nil, fmt.Errorf("unsupported doubao audio relay mode: %d", info.RelayMode)
 	}
+	if (info.ChannelMeta != nil && channelconstant.IsSeedAudio15Model(info.UpstreamModelName)) || channelconstant.IsSeedAudio15Model(request.Model) || channelconstant.IsSeedAudio15Model(info.OriginModelName) {
+		return nil, errors.New("Seed Audio 1.5 uses /v1/audio/tasks")
+	}
 	if request.IsStream(c.Request) {
 		return nil, fmt.Errorf("doubao audio does not support stream_format=%q", request.StreamFormat)
 	}
@@ -286,7 +289,9 @@ func (a *Adaptor) DoErrorResponse(c *gin.Context, resp *http.Response, info *rel
 	return relayErr
 }
 
-func (a *Adaptor) GetModelList() []string { return nil }
+func (a *Adaptor) GetModelList() []string {
+	return []string{"seed-audio-1.0", channelconstant.SeedAudio15Model}
+}
 
 func (a *Adaptor) GetChannelName() string { return ChannelName }
 
