@@ -380,7 +380,7 @@ func TestSeed15Speech(t *testing.T) {
 	require.NoError(t, model.DB.Create(&user).Error)
 	token := model.Token{UserId: user.Id, Key: "cespeechkey", ExpiredTime: -1, Status: common.TokenStatusEnabled, UnlimitedQuota: true}
 	require.NoError(t, model.DB.Create(&token).Error)
-	mapping := `{"public-audio":"seed-audio-1.5"}`
+	mapping := `{"public-audio":"internal-voice","internal-voice":"seed-audio-1.5"}`
 	ch := model.Channel{Type: constant.ChannelTypeDoubaoAudio, Group: "default", Models: "public-audio", Key: "ark-key", Status: common.ChannelStatusEnabled, BaseURL: &server.URL, ModelMapping: &mapping}
 	require.NoError(t, model.DB.Create(&ch).Error)
 	require.NoError(t, ch.AddAbilities(nil))
@@ -389,6 +389,46 @@ func TestSeed15Speech(t *testing.T) {
 	SetRelayRouter(engine)
 	deadline, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()
+	require.NoError(t, model.DB.AutoMigrate(&model.Model{}, &model.Vendor{}))
+	other := model.Channel{Type: constant.ChannelTypeOpenAI, Group: "other", Models: "public-audio", Key: "other", Status: common.ChannelStatusEnabled}
+	require.NoError(t, model.DB.Create(&other).Error)
+	require.NoError(t, other.AddAbilities(nil))
+	otherUser := model.User{Username: "otheralias", AffCode: "alias2", Group: "other", Status: common.UserStatusEnabled, Quota: 10000}
+	require.NoError(t, model.DB.Create(&otherUser).Error)
+	otherToken := model.Token{UserId: otherUser.Id, Key: "otheraliaskey", ExpiredTime: -1, Status: common.TokenStatusEnabled, UnlimitedQuota: true}
+	require.NoError(t, model.DB.Create(&otherToken).Error)
+	model.InvalidatePricingCache()
+	t.Cleanup(model.InvalidatePricingCache)
+	model.GetPricing()
+	require.Contains(t, model.GetModelSupportEndpointTypes("public-audio"), constant.EndpointTypeAudioTasks)
+	for _, path := range []string{"/v1/models", "/v1/models/public-audio"} {
+		r := httptest.NewRequest("GET", path, nil)
+		r.Header.Set("Authorization", "Bearer "+token.Key)
+		catalog := httptest.NewRecorder()
+		engine.ServeHTTP(catalog, r)
+		require.Equal(t, 200, catalog.Code)
+		item := gjson.Parse(catalog.Body.String())
+		if path == "/v1/models" {
+			item = item.Get("data.#(id==\"public-audio\")")
+		}
+		require.Equal(t, "public-audio", item.Get("id").String(), catalog.Body.String())
+		require.Equal(t, "audio/tasks", item.Get("request.endpoint").String())
+		require.JSONEq(t, `["dc-media-audio-tasks","openai-audio-speech"]`, item.Get("supported_endpoint_types").Raw)
+		require.JSONEq(t, `["generation","video","dubbing","separation"]`, item.Get("audioTaskOperations").Raw)
+		require.NotContains(t, item.Raw, "internal-voice")
+		otherReq := httptest.NewRequest("GET", path, nil)
+		otherReq.Header.Set("Authorization", "Bearer "+otherToken.Key)
+		otherCatalog := httptest.NewRecorder()
+		engine.ServeHTTP(otherCatalog, otherReq)
+		require.Equal(t, 200, otherCatalog.Code)
+		require.NotContains(t, otherCatalog.Body.String(), "dc-media-audio-tasks")
+		require.NotContains(t, otherCatalog.Body.String(), "audioTaskOperations")
+		if path == "/v1/models" {
+			require.Contains(t, otherCatalog.Body.String(), "public-audio")
+		} else {
+			require.Equal(t, "model_not_found", gjson.Get(otherCatalog.Body.String(), "error.code").String())
+		}
+	}
 	send := func(ctx context.Context, key, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "/v1/audio/speech", strings.NewReader(body)).WithContext(ctx)
 		r.Header.Set("Authorization", "Bearer "+token.Key)
